@@ -36,6 +36,7 @@ type GameState = {
   frame: number;
   width: number;
   height: number;
+  skyProgress: number;
 };
 
 const colors = ["#ff5e9f", "#ffba55", "#7cdeae", "#61c9ff", "#ad85ff", "#ff7394", "#ffe36e"];
@@ -43,7 +44,7 @@ const balloonKinds: BalloonKind[] = ["round", "round", "oval", "heart", "star", 
 const initialState = (): GameState => ({
   balloons: [], particles: [], texts: [], lastSpawn: 0, elapsed: 0, remaining: 60, score: 0,
   lives: 3, combo: 0, lastPop: 0, freezeUntil: 0, running: false, mode: "timed",
-  frame: 0, width: 0, height: 0,
+  frame: 0, width: 0, height: 0, skyProgress: 0,
 });
 
 function pathStar(ctx: CanvasRenderingContext2D, points = 5, outer = 1, inner = 0.48) {
@@ -199,7 +200,7 @@ function newBalloon(width: number, height: number, elapsed: number): Balloon {
     x: radius + Math.random() * Math.max(1, width - radius * 2),
     y: height + radius + Math.random() * 80,
     radius,
-    speed: (40 + Math.random() * 48) * (1 + Math.min(elapsed / 95, 1.5)),
+    speed: (90 + Math.random() * 45) * (1 + Math.min(elapsed / 55, 1.8)),
     drift: (Math.random() - 0.5) * 24,
     phase: Math.random() * Math.PI * 2,
     kind,
@@ -230,10 +231,32 @@ function playPop(audio: AudioContext | null, kind: BalloonKind) {
   oscillator.stop(now + 0.13);
 }
 
+function playMusicTone(audio: AudioContext, frequency: number, duration: number, volume: number) {
+  const oscillator = audio.createOscillator();
+  const gain = audio.createGain();
+  const now = audio.currentTime;
+  oscillator.type = "triangle";
+  oscillator.frequency.setValueAtTime(frequency, now);
+  gain.gain.setValueAtTime(0.0001, now);
+  gain.gain.exponentialRampToValueAtTime(volume, now + 0.025);
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+  oscillator.connect(gain);
+  gain.connect(audio.destination);
+  oscillator.onended = () => {
+    oscillator.disconnect();
+    gain.disconnect();
+  };
+  oscillator.start(now);
+  oscillator.stop(now + duration + 0.02);
+}
+
 export default function Game() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const stateRef = useRef<GameState>(initialState());
   const audioRef = useRef<AudioContext | null>(null);
+  const musicTimerRef = useRef<number | null>(null);
+  const musicAllowedRef = useRef(false);
+  const musicStepRef = useRef(0);
   const animationRef = useRef<number | null>(null);
   const lastFrameRef = useRef(0);
   const [screen, setScreen] = useState<Screen>("start");
@@ -244,6 +267,42 @@ export default function Game() {
   const [finalScore, setFinalScore] = useState(0);
   const [bestAtEnd, setBestAtEnd] = useState(false);
 
+  const stopBackgroundMusic = useCallback(() => {
+    musicAllowedRef.current = false;
+    if (musicTimerRef.current !== null) {
+      window.clearInterval(musicTimerRef.current);
+      musicTimerRef.current = null;
+    }
+  }, []);
+
+  const startBackgroundMusic = useCallback(() => {
+    if (!audioRef.current) audioRef.current = makeAudio();
+    const audio = audioRef.current;
+    if (!audio) return;
+    musicAllowedRef.current = true;
+
+    const startSequence = () => {
+      if (!musicAllowedRef.current || musicTimerRef.current !== null) return;
+      const melody = [523.25, 659.25, 783.99, 987.77, 783.99, 659.25, 587.33, 698.46, 880, 698.46, 659.25, 783.99, 1046.5, 880, 783.99, 659.25];
+      const bass = [130.81, 164.81, 196, 174.61];
+      const playStep = () => {
+        const step = musicStepRef.current++;
+        playMusicTone(audio, melody[step % melody.length], 0.2, 0.025);
+        if (step % 4 === 0) playMusicTone(audio, bass[Math.floor(step / 4) % bass.length], 0.42, 0.014);
+      };
+      playStep();
+      musicTimerRef.current = window.setInterval(playStep, 230);
+    };
+
+    if (audio.state === "running") {
+      startSequence();
+    } else {
+      void audio.resume().then(startSequence).catch((error: unknown) => {
+        console.error("Unable to start background music.", error);
+      });
+    }
+  }, []);
+
   useEffect(() => {
     const stored = Number(window.localStorage.getItem("nishat-pop-fiesta-high-score") || "0");
     setHighScore(Number.isFinite(stored) ? stored : 0);
@@ -253,6 +312,7 @@ export default function Game() {
     const state = stateRef.current;
     if (!state.running) return;
     state.running = false;
+    stopBackgroundMusic();
     setFinalScore(state.score);
     const newBest = state.score > highScore;
     if (newBest) {
@@ -261,7 +321,7 @@ export default function Game() {
     }
     setBestAtEnd(newBest);
     setScreen("over");
-  }, [highScore]);
+  }, [highScore, stopBackgroundMusic]);
 
   const startGame = useCallback((selectedMode: Mode) => {
     const state = stateRef.current;
@@ -276,23 +336,34 @@ export default function Game() {
     setMode(selectedMode);
     setHud({ score: 0, lives: 3, remaining: 60, combo: 0, frozen: false });
     setScreen("playing");
-    if (!muted) {
-      if (!audioRef.current) audioRef.current = makeAudio();
-      void audioRef.current?.resume();
-    }
-  }, [muted]);
+    if (!muted) startBackgroundMusic();
+  }, [muted, startBackgroundMusic]);
 
   const togglePause = useCallback(() => {
     const state = stateRef.current;
     if (screen === "playing") {
       state.running = false;
+      stopBackgroundMusic();
       setScreen("paused");
     } else if (screen === "paused") {
       state.running = true;
       lastFrameRef.current = performance.now();
+      if (!muted) startBackgroundMusic();
       setScreen("playing");
     }
-  }, [screen]);
+  }, [muted, screen, startBackgroundMusic, stopBackgroundMusic]);
+
+  const toggleMute = useCallback(() => {
+    if (muted) {
+      setMuted(false);
+      if (stateRef.current.running) startBackgroundMusic();
+    } else {
+      setMuted(true);
+      stopBackgroundMusic();
+    }
+  }, [muted, startBackgroundMusic, stopBackgroundMusic]);
+
+  useEffect(() => stopBackgroundMusic, [stopBackgroundMusic]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -317,7 +388,9 @@ export default function Game() {
       const dt = Math.min((timestamp - (lastFrameRef.current || timestamp)) / 1000, 0.04);
       lastFrameRef.current = timestamp;
       state.frame = timestamp;
-      const progress = state.mode === "timed" ? (60 - state.remaining) / 60 : Math.min(state.score / 900, 1);
+      const targetSkyProgress = Math.min(state.score / 900, 1);
+      state.skyProgress += (targetSkyProgress - state.skyProgress) * Math.min(dt * 1.4, 1);
+      const progress = state.skyProgress;
       const sky = ctx.createLinearGradient(0, 0, 0, height);
       sky.addColorStop(0, `rgb(${Math.round(104 - progress * 77)}, ${Math.round(176 - progress * 138)}, ${Math.round(246 - progress * 124)})`);
       sky.addColorStop(0.58, `rgb(${Math.round(247 - progress * 174)}, ${Math.round(185 - progress * 118)}, ${Math.round(180 - progress * 39)})`);
@@ -358,9 +431,12 @@ export default function Game() {
             state.remaining = Math.max(0, state.remaining - dt);
             if (state.remaining <= 0) gameOver();
           }
-          const spawnEvery = Math.max(360, 1050 - state.elapsed * 7 - Math.min(state.score, 1200) * 0.12);
+          const spawnEvery = Math.max(480, 980 - state.elapsed * 6 - Math.min(state.score, 1200) * 0.1);
           if (timestamp - state.lastSpawn >= spawnEvery) {
-            state.balloons.push(newBalloon(width, height, state.elapsed));
+            const spawnCount = 1 + Math.min(3, Math.floor(state.elapsed / 20));
+            for (let i = 0; i < spawnCount; i++) {
+              state.balloons.push(newBalloon(width, height, state.elapsed));
+            }
             state.lastSpawn = timestamp;
           }
           state.balloons = state.balloons.filter((balloon) => {
@@ -486,7 +562,7 @@ export default function Game() {
           </div>
           <div className="pointer-events-auto flex items-center gap-2">
             {mode === "endless" && <div className="rounded-2xl border border-white/15 bg-[#211b43]/55 px-3 py-2 text-lg tracking-[.12em]">{Array.from({ length: 3 }, (_, i) => <span key={i} className={i < hud.lives ? "text-rose-300" : "text-white/20"}>♥</span>)}</div>}
-            <button type="button" className="icon-button" onClick={() => setMuted((value) => !value)} aria-label={muted ? "Turn sound on" : "Mute sound"} title={muted ? "Sound on" : "Mute"}>
+            <button type="button" className="icon-button" onClick={toggleMute} aria-label={muted ? "Turn sound on" : "Mute sound"} title={muted ? "Sound on" : "Mute"}>
               {muted ? <SoundOffIcon /> : <SoundOnIcon />}
             </button>
             <button type="button" className="icon-button" onClick={togglePause} aria-label="Pause game"><PauseIcon /></button>
