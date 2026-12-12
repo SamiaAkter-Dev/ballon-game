@@ -442,11 +442,6 @@ export default function Game() {
           state.balloons = state.balloons.filter((balloon) => {
             balloon.y -= balloon.speed * dt;
             balloon.x += balloon.drift * dt;
-            if (balloon.kind === "bomb" && balloon.y < -balloon.radius && state.mode === "endless") {
-              state.lives -= 1;
-              if (state.lives <= 0) gameOver();
-              return false;
-            }
             return balloon.y > -balloon.radius * 1.5;
           });
         }
