@@ -4,7 +4,22 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 type Mode = "timed" | "endless";
 type Screen = "start" | "playing" | "paused" | "over";
+type MenuPanel = "badges" | "themes" | null;
 type BalloonKind = "round" | "oval" | "heart" | "star" | "gem" | "bear" | "cat" | "twist" | "gold" | "ice" | "bomb";
+type BadgeId = "combo-master" | "gold-hunter" | "pop-legend";
+type ThemeId = "classic" | "sunny-beach" | "festival-night" | "outer-space";
+type RGB = readonly [number, number, number];
+type SkyPalette = readonly [RGB, RGB, RGB];
+type ThemeDefinition = {
+  id: ThemeId;
+  name: string;
+  description: string;
+  icon: string;
+  unlockScore: number;
+  day: SkyPalette;
+  night: SkyPalette;
+};
+type GameNotification = { title: string; message: string; icon: string };
 type Balloon = {
   x: number;
   y: number;
@@ -37,15 +52,85 @@ type GameState = {
   width: number;
   height: number;
   skyProgress: number;
+  pops: number;
+  goldPops: number;
 };
 
 const colors = ["#ff5e9f", "#ffba55", "#7cdeae", "#61c9ff", "#ad85ff", "#ff7394", "#ffe36e"];
 const balloonKinds: BalloonKind[] = ["round", "round", "oval", "heart", "star", "gem", "bear", "cat", "twist"];
+const BADGES: { id: BadgeId; name: string; description: string; icon: string }[] = [
+  { id: "combo-master", name: "Combo Master", description: "Reach a 10-pop combo streak in one game.", icon: "⚡" },
+  { id: "gold-hunter", name: "Gold Hunter", description: "Pop 5 golden balloons in one game.", icon: "🌟" },
+  { id: "pop-legend", name: "Pop Legend", description: "Pop 50 balloons in one game.", icon: "🎈" },
+];
+const THEMES: ThemeDefinition[] = [
+  {
+    id: "classic",
+    name: "Fiesta Classic",
+    description: "The original bright fiesta sky.",
+    icon: "🎉",
+    unlockScore: 0,
+    day: [[104, 176, 246], [247, 185, 180], [255, 222, 179]],
+    night: [[27, 38, 122], [73, 67, 141], [67, 63, 131]],
+  },
+  {
+    id: "sunny-beach",
+    name: "Sunny Beach",
+    description: "Turquoise skies and golden sand.",
+    icon: "🏖️",
+    unlockScore: 200,
+    day: [[65, 190, 255], [116, 221, 238], [255, 213, 147]],
+    night: [[20, 75, 142], [54, 117, 166], [67, 96, 135]],
+  },
+  {
+    id: "festival-night",
+    name: "Festival Night",
+    description: "A glowing sunset over the festival.",
+    icon: "🎆",
+    unlockScore: 500,
+    day: [[255, 122, 134], [255, 174, 113], [255, 213, 154]],
+    night: [[37, 27, 105], [88, 44, 125], [39, 35, 102]],
+  },
+  {
+    id: "outer-space",
+    name: "Outer Space",
+    description: "A cosmic sky full of stars.",
+    icon: "🪐",
+    unlockScore: 1000,
+    day: [[89, 103, 230], [141, 103, 211], [243, 119, 189]],
+    night: [[7, 10, 42], [25, 17, 76], [55, 24, 108]],
+  },
+];
+const BADGE_IDS = BADGES.map((badge) => badge.id);
+const THEME_IDS = THEMES.map((theme) => theme.id);
+const BADGES_STORAGE_KEY = "nishat-pop-fiesta-badges";
+const THEMES_STORAGE_KEY = "nishat-pop-fiesta-themes";
+const SELECTED_THEME_STORAGE_KEY = "nishat-pop-fiesta-selected-theme";
 const initialState = (): GameState => ({
   balloons: [], particles: [], texts: [], lastSpawn: 0, elapsed: 0, remaining: 60, score: 0,
   lives: 3, combo: 0, lastPop: 0, freezeUntil: 0, running: false, mode: "timed",
-  frame: 0, width: 0, height: 0, skyProgress: 0,
+  frame: 0, width: 0, height: 0, skyProgress: 0, pops: 0, goldPops: 0,
 });
+
+function readStoredValues<T extends string>(key: string, validValues: readonly T[]): T[] {
+  const stored = window.localStorage.getItem(key);
+  if (!stored) return [];
+  try {
+    const parsed: unknown = JSON.parse(stored);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((value): value is T =>
+      typeof value === "string" && validValues.some((validValue) => validValue === value)
+    );
+  } catch (error) {
+    console.error(`Unable to read saved game data for ${key}.`, error);
+    return [];
+  }
+}
+
+function blendSkyColor(day: RGB, night: RGB, progress: number) {
+  const channels = day.map((value, index) => Math.round(value + (night[index] - value) * progress));
+  return `rgb(${channels.join(", ")})`;
+}
 
 function pathStar(ctx: CanvasRenderingContext2D, points = 5, outer = 1, inner = 0.48) {
   for (let i = 0; i < points * 2; i++) {
@@ -188,7 +273,7 @@ function drawBalloon(ctx: CanvasRenderingContext2D, balloon: Balloon, time: numb
   }
 }
 
-function newBalloon(width: number, height: number, elapsed: number): Balloon {
+function newBalloon(width: number, height: number, elapsed: number, mode: Mode): Balloon {
   const roll = Math.random();
   let kind: BalloonKind;
   if (roll < 0.035) kind = "gold";
@@ -200,7 +285,7 @@ function newBalloon(width: number, height: number, elapsed: number): Balloon {
     x: radius + Math.random() * Math.max(1, width - radius * 2),
     y: height + radius + Math.random() * 80,
     radius,
-    speed: (90 + Math.random() * 45) * (1 + Math.min(elapsed / 55, 1.8)),
+    speed: (90 + Math.random() * 45) * (1 + Math.min(elapsed / 55, 1.8)) * (mode === "timed" ? 1.65 : 1),
     drift: (Math.random() - 0.5) * 24,
     phase: Math.random() * Math.PI * 2,
     kind,
@@ -259,13 +344,67 @@ export default function Game() {
   const musicStepRef = useRef(0);
   const animationRef = useRef<number | null>(null);
   const lastFrameRef = useRef(0);
+  const unlockedBadgesRef = useRef<BadgeId[]>([]);
+  const unlockedThemesRef = useRef<ThemeId[]>(["classic"]);
+  const notificationQueueRef = useRef<GameNotification[]>([]);
+  const notificationTimerRef = useRef<number | null>(null);
   const [screen, setScreen] = useState<Screen>("start");
   const [mode, setMode] = useState<Mode>("timed");
+  const [menuPanel, setMenuPanel] = useState<MenuPanel>(null);
   const [muted, setMuted] = useState(false);
   const [hud, setHud] = useState({ score: 0, lives: 3, remaining: 60, combo: 0, frozen: false });
   const [highScore, setHighScore] = useState(0);
   const [finalScore, setFinalScore] = useState(0);
   const [bestAtEnd, setBestAtEnd] = useState(false);
+  const [unlockedBadges, setUnlockedBadges] = useState<BadgeId[]>([]);
+  const [unlockedThemes, setUnlockedThemes] = useState<ThemeId[]>(["classic"]);
+  const [selectedTheme, setSelectedTheme] = useState<ThemeId>("classic");
+  const [notification, setNotification] = useState<GameNotification | null>(null);
+
+  const enqueueNotification = useCallback((next: GameNotification) => {
+    notificationQueueRef.current.push(next);
+    if (notificationTimerRef.current !== null) return;
+
+    const showNext = () => {
+      const current = notificationQueueRef.current.shift();
+      setNotification(current ?? null);
+      if (current) {
+        notificationTimerRef.current = window.setTimeout(showNext, 2800);
+      } else {
+        notificationTimerRef.current = null;
+      }
+    };
+    showNext();
+  }, []);
+
+  const unlockBadge = useCallback((badgeId: BadgeId) => {
+    if (unlockedBadgesRef.current.includes(badgeId)) return;
+    const updated = [...unlockedBadgesRef.current, badgeId];
+    unlockedBadgesRef.current = updated;
+    setUnlockedBadges(updated);
+    window.localStorage.setItem(BADGES_STORAGE_KEY, JSON.stringify(updated));
+    const badge = BADGES.find((item) => item.id === badgeId);
+    if (badge) {
+      enqueueNotification({ title: "Badge unlocked!", message: badge.name, icon: badge.icon });
+    }
+  }, [enqueueNotification]);
+
+  const unlockThemesForScore = useCallback((score: number) => {
+    const updated = [...unlockedThemesRef.current];
+    let didUnlock = false;
+    for (const theme of THEMES) {
+      if (score >= theme.unlockScore && !updated.includes(theme.id)) {
+        updated.push(theme.id);
+        didUnlock = true;
+        enqueueNotification({ title: "New theme unlocked!", message: theme.name, icon: theme.icon });
+      }
+    }
+    if (didUnlock) {
+      unlockedThemesRef.current = updated;
+      setUnlockedThemes(updated);
+      window.localStorage.setItem(THEMES_STORAGE_KEY, JSON.stringify(updated));
+    }
+  }, [enqueueNotification]);
 
   const stopBackgroundMusic = useCallback(() => {
     musicAllowedRef.current = false;
@@ -306,6 +445,26 @@ export default function Game() {
   useEffect(() => {
     const stored = Number(window.localStorage.getItem("nishat-pop-fiesta-high-score") || "0");
     setHighScore(Number.isFinite(stored) ? stored : 0);
+    const savedBadges = readStoredValues(BADGES_STORAGE_KEY, BADGE_IDS);
+    unlockedBadgesRef.current = savedBadges;
+    setUnlockedBadges(savedBadges);
+    const savedThemes = Array.from(new Set<ThemeId>(["classic", ...readStoredValues(THEMES_STORAGE_KEY, THEME_IDS)]));
+    unlockedThemesRef.current = savedThemes;
+    setUnlockedThemes(savedThemes);
+    const storedTheme = window.localStorage.getItem(SELECTED_THEME_STORAGE_KEY);
+    const savedTheme = THEMES.find((theme) => theme.id === storedTheme && savedThemes.includes(theme.id));
+    if (savedTheme) setSelectedTheme(savedTheme.id);
+  }, []);
+
+  useEffect(() => () => {
+    if (notificationTimerRef.current !== null) window.clearTimeout(notificationTimerRef.current);
+  }, []);
+
+  const equipTheme = useCallback((themeId: ThemeId) => {
+    if (!unlockedThemesRef.current.includes(themeId)) return;
+    setSelectedTheme(themeId);
+    window.localStorage.setItem(SELECTED_THEME_STORAGE_KEY, themeId);
+    setMenuPanel(null);
   }, []);
 
   const gameOver = useCallback(() => {
@@ -369,6 +528,7 @@ export default function Game() {
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext("2d");
     if (!canvas || !ctx) return;
+    const theme = THEMES.find((item) => item.id === selectedTheme) ?? THEMES[0];
     const resize = () => {
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const { width, height } = canvas.getBoundingClientRect();
@@ -392,9 +552,9 @@ export default function Game() {
       state.skyProgress += (targetSkyProgress - state.skyProgress) * Math.min(dt * 1.4, 1);
       const progress = state.skyProgress;
       const sky = ctx.createLinearGradient(0, 0, 0, height);
-      sky.addColorStop(0, `rgb(${Math.round(104 - progress * 77)}, ${Math.round(176 - progress * 138)}, ${Math.round(246 - progress * 124)})`);
-      sky.addColorStop(0.58, `rgb(${Math.round(247 - progress * 174)}, ${Math.round(185 - progress * 118)}, ${Math.round(180 - progress * 39)})`);
-      sky.addColorStop(1, `rgb(${Math.round(255 - progress * 188)}, ${Math.round(222 - progress * 159)}, ${Math.round(179 - progress * 48)})`);
+      sky.addColorStop(0, blendSkyColor(theme.day[0], theme.night[0], progress));
+      sky.addColorStop(0.58, blendSkyColor(theme.day[1], theme.night[1], progress));
+      sky.addColorStop(1, blendSkyColor(theme.day[2], theme.night[2], progress));
       ctx.fillStyle = sky;
       ctx.fillRect(0, 0, width, height);
 
@@ -431,11 +591,13 @@ export default function Game() {
             state.remaining = Math.max(0, state.remaining - dt);
             if (state.remaining <= 0) gameOver();
           }
-          const spawnEvery = Math.max(480, 980 - state.elapsed * 6 - Math.min(state.score, 1200) * 0.1);
+          const baseSpawnEvery = Math.max(480, 980 - state.elapsed * 6 - Math.min(state.score, 1200) * 0.1);
+          const spawnEvery = state.mode === "timed" ? Math.max(300, baseSpawnEvery * 0.62) : baseSpawnEvery;
           if (timestamp - state.lastSpawn >= spawnEvery) {
-            const spawnCount = 1 + Math.min(3, Math.floor(state.elapsed / 20));
+            const baseSpawnCount = 1 + Math.min(3, Math.floor(state.elapsed / 20));
+            const spawnCount = state.mode === "timed" ? Math.min(7, Math.ceil(baseSpawnCount * 1.7)) : baseSpawnCount;
             for (let i = 0; i < spawnCount; i++) {
-              state.balloons.push(newBalloon(width, height, state.elapsed));
+              state.balloons.push(newBalloon(width, height, state.elapsed, state.mode));
             }
             state.lastSpawn = timestamp;
           }
@@ -488,7 +650,7 @@ export default function Game() {
       window.removeEventListener("resize", resize);
       if (animationRef.current !== null) cancelAnimationFrame(animationRef.current);
     };
-  }, [gameOver]);
+  }, [gameOver, selectedTheme]);
 
   const popAt = useCallback((event: React.PointerEvent<HTMLCanvasElement>) => {
     const state = stateRef.current;
@@ -509,6 +671,8 @@ export default function Game() {
     if (hit < 0) return;
     const [balloon] = state.balloons.splice(hit, 1);
     const now = performance.now();
+    state.pops += 1;
+    if (balloon.kind === "gold") state.goldPops += 1;
     if (balloon.kind === "bomb") {
       if (state.mode === "endless") state.lives -= 1;
       state.texts.push({ x: balloon.x, y: balloon.y, text: state.mode === "endless" ? "−1 LIFE" : "BOOM!", color: "#ff7188", life: 0.9 });
@@ -521,7 +685,11 @@ export default function Game() {
       state.score += points;
       state.texts.push({ x: balloon.x, y: balloon.y, text: `+${points}${multiplier > 1 ? ` ×${multiplier}` : ""}`, color: balloon.color, life: 1 });
       if (balloon.kind === "ice") state.freezeUntil = now + 2400;
+      unlockThemesForScore(state.score);
     }
+    if (state.combo >= 10) unlockBadge("combo-master");
+    if (state.goldPops >= 5) unlockBadge("gold-hunter");
+    if (state.pops >= 50) unlockBadge("pop-legend");
     for (let i = 0; i < 18; i++) {
       const angle = Math.random() * Math.PI * 2;
       const speed = 50 + Math.random() * 190;
@@ -536,7 +704,7 @@ export default function Game() {
       void audioRef.current?.resume().then(() => playPop(audioRef.current, balloon.kind));
     }
     setHud({ score: state.score, lives: state.lives, remaining: state.remaining, combo: state.combo, frozen: performance.now() < state.freezeUntil });
-  }, [gameOver, muted]);
+  }, [gameOver, muted, unlockBadge, unlockThemesForScore]);
 
   const formattedTime = `${String(Math.floor(hud.remaining / 60)).padStart(2, "0")}:${String(Math.ceil(hud.remaining % 60)).padStart(2, "0")}`;
   const closeOverlay = screen === "playing";
@@ -606,8 +774,83 @@ export default function Game() {
               <span><b className="text-rose-300">✹</b> avoid bombs</span>
             </div>
             <div className="mt-4 flex items-center justify-center gap-2 text-xs font-bold text-white/45"><TrophyIcon /> Personal best <span className="text-white/80">{highScore}</span></div>
+            <div className="mt-4 grid grid-cols-2 gap-3">
+              <button type="button" className="mode-card rounded-2xl px-3 py-2.5 text-sm font-black text-white" onClick={() => setMenuPanel("badges")}>
+                🏅 Badges <span className="ml-1 text-xs text-white/55">{unlockedBadges.length}/{BADGES.length}</span>
+              </button>
+              <button type="button" className="mode-card rounded-2xl px-3 py-2.5 text-sm font-black text-white" onClick={() => setMenuPanel("themes")}>
+                🎨 Themes <span className="ml-1 text-xs text-white/55">{unlockedThemes.length}/{THEMES.length}</span>
+              </button>
+            </div>
           </section>
           <div className="absolute bottom-3 left-0 right-0 text-center text-[10px] font-bold tracking-[.18em] text-white/30">MADE FOR HAPPY THUMBS</div>
+        </div>
+      )}
+
+      {screen === "start" && menuPanel && (
+        <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#100d25]/55 px-4 py-5 backdrop-blur-sm">
+          <section role="dialog" aria-modal="true" aria-labelledby="menu-panel-title" className="glass-panel max-h-[90svh] w-full max-w-[460px] overflow-y-auto rounded-[28px] p-5 sm:p-6">
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <p className="text-[10px] font-black uppercase tracking-[.2em] text-pink-200">Fiesta collection</p>
+                <h2 id="menu-panel-title" className="mt-1 text-2xl font-black text-white">
+                  {menuPanel === "badges" ? "Badges" : "Choose a theme"}
+                </h2>
+              </div>
+              <button type="button" className="icon-button shrink-0" aria-label="Close collection" onClick={() => setMenuPanel(null)}>×</button>
+            </div>
+
+            {menuPanel === "badges" ? (
+              <div className="mt-5 grid gap-2.5">
+                {BADGES.map((badge) => {
+                  const unlocked = unlockedBadges.includes(badge.id);
+                  return (
+                    <div key={badge.id} className={`flex items-center gap-3 rounded-2xl border px-3 py-3 ${unlocked ? "border-amber-200/30 bg-amber-200/[.09]" : "border-white/10 bg-white/[.035] opacity-65"}`}>
+                      <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-white/[.07] text-2xl">{unlocked ? badge.icon : "🔒"}</span>
+                      <div className="min-w-0 flex-1">
+                        <div className="font-black text-white">{badge.name}</div>
+                        <p className="text-xs leading-relaxed text-white/55">{badge.description}</p>
+                      </div>
+                      <span className={`text-[10px] font-black uppercase tracking-wider ${unlocked ? "text-amber-200" : "text-white/35"}`}>{unlocked ? "Earned" : "Locked"}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="mt-5 grid grid-cols-2 gap-3">
+                {THEMES.map((theme) => {
+                  const unlocked = unlockedThemes.includes(theme.id);
+                  const equipped = selectedTheme === theme.id;
+                  return (
+                    <button
+                      key={theme.id}
+                      type="button"
+                      disabled={!unlocked}
+                      onClick={() => equipTheme(theme.id)}
+                      className={`mode-card rounded-2xl p-3 text-left ${unlocked ? "" : "cursor-not-allowed opacity-55"} ${equipped ? "border-pink-200/70 bg-pink-200/[.12]" : ""}`}
+                    >
+                      <span className="text-2xl">{unlocked ? theme.icon : "🔒"}</span>
+                      <span className="mt-1 block text-sm font-black text-white">{theme.name}</span>
+                      <span className="mt-1 block min-h-8 text-[11px] leading-relaxed text-white/55">{theme.description}</span>
+                      <span className={`mt-2 block text-[10px] font-black uppercase tracking-wider ${equipped ? "text-pink-200" : unlocked ? "text-emerald-200" : "text-white/40"}`}>
+                        {equipped ? "Equipped" : unlocked ? "Tap to equip" : `Unlock at ${theme.unlockScore}`}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {notification && (
+        <div role="status" aria-live="polite" className="pointer-events-none absolute left-1/2 top-4 z-50 flex w-[min(90vw,360px)] -translate-x-1/2 items-center gap-3 rounded-2xl border border-amber-100/35 bg-[#251b49]/90 px-4 py-3 shadow-[0_14px_50px_rgba(9,5,28,.45)] backdrop-blur-xl">
+          <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-amber-200/15 text-2xl">{notification.icon}</span>
+          <span className="min-w-0 text-left">
+            <span className="block text-[10px] font-black uppercase tracking-[.17em] text-amber-200">{notification.title}</span>
+            <span className="mt-0.5 block truncate text-sm font-black text-white">{notification.message}</span>
+          </span>
         </div>
       )}
 
