@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 type Mode = "timed" | "endless";
 type Screen = "start" | "playing" | "paused" | "over";
 type MenuPanel = "badges" | "themes" | null;
-type BalloonKind = "round" | "oval" | "heart" | "star" | "gem" | "bear" | "cat" | "twist" | "gold" | "ice" | "bomb";
+type BalloonKind = "round" | "oval" | "heart" | "star" | "gem" | "bear" | "cat" | "twist" | "gold" | "ice" | "bomb" | "color-bomb" | "striped" | "mega";
 type BadgeId = "combo-master" | "gold-hunter" | "pop-legend";
 type ThemeId = "classic" | "sunny-beach" | "festival-night" | "outer-space";
 type RGB = readonly [number, number, number];
@@ -34,10 +34,16 @@ type Balloon = {
 };
 type Particle = { x: number; y: number; vx: number; vy: number; life: number; maxLife: number; size: number; color: string; rotation: number; spin: number };
 type FloatText = { x: number; y: number; text: string; color: string; life: number };
+type BeamEffect = { x: number; y: number; axis: "horizontal" | "vertical"; life: number; maxLife: number };
+type ShockwaveEffect = { x: number; y: number; radius: number; life: number; maxLife: number };
+type ZapEffect = { x: number; y: number; targetX: number; targetY: number; color: string; life: number; maxLife: number };
 type GameState = {
   balloons: Balloon[];
   particles: Particle[];
   texts: FloatText[];
+  beams: BeamEffect[];
+  shockwaves: ShockwaveEffect[];
+  zaps: ZapEffect[];
   lastSpawn: number;
   elapsed: number;
   remaining: number;
@@ -54,9 +60,12 @@ type GameState = {
   skyProgress: number;
   pops: number;
   goldPops: number;
+  shakeUntil: number;
+  shakeStrength: number;
 };
 
 const colors = ["#ff5e9f", "#ffba55", "#7cdeae", "#61c9ff", "#ad85ff", "#ff7394", "#ffe36e"];
+const rainbowColors = ["#ff5370", "#ffb84d", "#fff06a", "#66e59c", "#57caff", "#a57aff"];
 const balloonKinds: BalloonKind[] = ["round", "round", "oval", "heart", "star", "gem", "bear", "cat", "twist"];
 const BADGES: { id: BadgeId; name: string; description: string; icon: string }[] = [
   { id: "combo-master", name: "Combo Master", description: "Reach a 10-pop combo streak in one game.", icon: "⚡" },
@@ -78,7 +87,7 @@ const THEMES: ThemeDefinition[] = [
     name: "Sunny Beach",
     description: "Turquoise skies and golden sand.",
     icon: "🏖️",
-    unlockScore: 200,
+    unlockScore: 1500,
     day: [[65, 190, 255], [116, 221, 238], [255, 213, 147]],
     night: [[20, 75, 142], [54, 117, 166], [67, 96, 135]],
   },
@@ -87,7 +96,7 @@ const THEMES: ThemeDefinition[] = [
     name: "Festival Night",
     description: "A glowing sunset over the festival.",
     icon: "🎆",
-    unlockScore: 500,
+    unlockScore: 3500,
     day: [[255, 122, 134], [255, 174, 113], [255, 213, 154]],
     night: [[37, 27, 105], [88, 44, 125], [39, 35, 102]],
   },
@@ -96,7 +105,7 @@ const THEMES: ThemeDefinition[] = [
     name: "Outer Space",
     description: "A cosmic sky full of stars.",
     icon: "🪐",
-    unlockScore: 1000,
+    unlockScore: 7000,
     day: [[89, 103, 230], [141, 103, 211], [243, 119, 189]],
     night: [[7, 10, 42], [25, 17, 76], [55, 24, 108]],
   },
@@ -107,9 +116,9 @@ const BADGES_STORAGE_KEY = "nishat-pop-fiesta-badges";
 const THEMES_STORAGE_KEY = "nishat-pop-fiesta-themes";
 const SELECTED_THEME_STORAGE_KEY = "nishat-pop-fiesta-selected-theme";
 const initialState = (): GameState => ({
-  balloons: [], particles: [], texts: [], lastSpawn: 0, elapsed: 0, remaining: 60, score: 0,
+  balloons: [], particles: [], texts: [], beams: [], shockwaves: [], zaps: [], lastSpawn: 0, elapsed: 0, remaining: 60, score: 0,
   lives: 3, combo: 0, lastPop: 0, freezeUntil: 0, running: false, mode: "timed",
-  frame: 0, width: 0, height: 0, skyProgress: 0, pops: 0, goldPops: 0,
+  frame: 0, width: 0, height: 0, skyProgress: 0, pops: 0, goldPops: 0, shakeUntil: 0, shakeStrength: 0,
 });
 
 function readStoredValues<T extends string>(key: string, validValues: readonly T[]): T[] {
@@ -213,12 +222,16 @@ function drawBalloon(ctx: CanvasRenderingContext2D, balloon: Balloon, time: numb
   balloonPath(ctx, kind);
   const gradient = ctx.createLinearGradient(-0.7, -1, 0.75, 0.9);
   gradient.addColorStop(0, "rgba(255,255,255,.77)");
-  gradient.addColorStop(0.17, color);
-  gradient.addColorStop(0.68, color);
+  if (kind === "color-bomb") {
+    rainbowColors.forEach((rainbowColor, index) => gradient.addColorStop(0.12 + index * 0.14, rainbowColor));
+  } else {
+    gradient.addColorStop(0.17, color);
+    gradient.addColorStop(0.68, color);
+  }
   gradient.addColorStop(1, "rgba(33,14,66,.42)");
   ctx.fillStyle = gradient;
   ctx.shadowColor = color;
-  ctx.shadowBlur = kind === "gold" ? 22 : 12;
+  ctx.shadowBlur = ["gold", "color-bomb", "striped", "mega"].includes(kind) ? 24 : 12;
   ctx.fill();
   ctx.shadowBlur = 0;
   ctx.lineWidth = 0.035;
@@ -236,12 +249,49 @@ function drawBalloon(ctx: CanvasRenderingContext2D, balloon: Balloon, time: numb
   ctx.fill();
   ctx.restore();
 
-  if (kind === "gold" || kind === "ice" || kind === "bomb" || kind === "bear" || kind === "cat") {
-    ctx.fillStyle = kind === "ice" ? "#dff9ff" : kind === "bomb" ? "#fff0f2" : "rgba(70,31,66,.72)";
+  if (kind === "color-bomb") {
+    ctx.save();
+    ctx.clip();
+    ctx.rotate(time * 2.2);
+    const swirl = ctx.createLinearGradient(-1, -1, 1, 1);
+    rainbowColors.forEach((rainbowColor, index) => swirl.addColorStop(index / (rainbowColors.length - 1), rainbowColor));
+    ctx.beginPath();
+    for (let i = 0; i <= 90; i++) {
+      const progress = i / 90;
+      const angle = progress * Math.PI * 5;
+      const distance = 0.06 + progress * 0.72;
+      const px = Math.cos(angle) * distance;
+      const py = Math.sin(angle) * distance;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.strokeStyle = swirl;
+    ctx.lineWidth = 0.14;
+    ctx.shadowColor = "#fff";
+    ctx.shadowBlur = 0.12;
+    ctx.stroke();
+    ctx.restore();
+  } else if (kind === "striped") {
+    ctx.save();
+    ctx.clip();
+    ctx.rotate(-0.55 + Math.sin(time * 2 + balloon.phase) * 0.12);
+    ctx.strokeStyle = "rgba(255,255,255,.8)";
+    ctx.lineWidth = 0.17;
+    for (let stripe = -4; stripe <= 4; stripe++) {
+      ctx.beginPath();
+      ctx.moveTo(stripe * 0.42, -1.2);
+      ctx.lineTo(stripe * 0.42, 1.2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  if (kind === "gold" || kind === "ice" || kind === "bomb" || kind === "bear" || kind === "cat" || kind === "color-bomb" || kind === "striped" || kind === "mega") {
+    ctx.fillStyle = kind === "ice" ? "#dff9ff" : kind === "bomb" ? "#fff0f2" : kind === "color-bomb" || kind === "striped" || kind === "mega" ? "#fff" : "rgba(70,31,66,.72)";
     ctx.font = "bold 0.64px sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    const icon = kind === "gold" ? "★" : kind === "ice" ? "❄" : kind === "bomb" ? "✦" : kind === "cat" ? "•" : "•";
+    const icon = kind === "gold" ? "★" : kind === "ice" ? "❄" : kind === "bomb" ? "✦" : kind === "color-bomb" ? "✦" : kind === "striped" ? "⚡" : kind === "mega" ? "✹" : "•";
     if (["bear", "cat"].includes(kind)) {
       ctx.beginPath(); ctx.arc(-0.3, -0.03, 0.055, 0, Math.PI * 2); ctx.arc(0.3, -0.03, 0.055, 0, Math.PI * 2); ctx.fill();
       ctx.beginPath(); ctx.arc(0, 0.2, 0.075, 0, Math.PI * 2); ctx.fill();
@@ -278,7 +328,10 @@ function newBalloon(width: number, height: number, elapsed: number, mode: Mode):
   let kind: BalloonKind;
   if (roll < 0.035) kind = "gold";
   else if (roll < 0.09) kind = "ice";
-  else if (roll < 0.155) kind = "bomb";
+  else if (roll < 0.24) kind = "bomb";
+  else if (roll < 0.27) kind = "color-bomb";
+  else if (roll < 0.30) kind = "striped";
+  else if (roll < 0.33) kind = "mega";
   else kind = balloonKinds[Math.floor(Math.random() * balloonKinds.length)];
   const radius = 25 + Math.random() * 13;
   return {
@@ -289,10 +342,23 @@ function newBalloon(width: number, height: number, elapsed: number, mode: Mode):
     drift: (Math.random() - 0.5) * 24,
     phase: Math.random() * Math.PI * 2,
     kind,
-    color: kind === "gold" ? "#ffd45b" : kind === "ice" ? "#76e5ff" : kind === "bomb" ? "#6d516f" : colors[Math.floor(Math.random() * colors.length)],
-    points: kind === "gold" ? 30 : kind === "ice" ? 15 : kind === "bomb" ? 0 : kind === "star" || kind === "gem" ? 15 : 10,
+    color: kind === "gold" ? "#ffd45b" : kind === "ice" ? "#76e5ff" : kind === "bomb" ? "#6d516f" : kind === "color-bomb" ? "#fa70d5" : kind === "striped" ? "#42e3f5" : kind === "mega" ? "#c47aff" : colors[Math.floor(Math.random() * colors.length)],
+    points: kind === "gold" ? 30 : kind === "ice" ? 15 : kind === "bomb" ? 0 : kind === "star" || kind === "gem" || kind === "color-bomb" || kind === "striped" || kind === "mega" ? 20 : 10,
     wobble: 3 + Math.random() * 8,
   };
+}
+
+function addBurstParticles(state: GameState, x: number, y: number, particleColors: readonly string[], count: number, speedScale = 1) {
+  for (let i = 0; i < count; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const speed = (50 + Math.random() * 190) * speedScale;
+    state.particles.push({
+      x, y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed - 35,
+      life: 0.45 + Math.random() * 0.55, maxLife: 1, size: 3 + Math.random() * 6,
+      color: particleColors[Math.floor(Math.random() * particleColors.length)],
+      rotation: Math.random() * 6, spin: (Math.random() - 0.5) * 9,
+    });
+  }
 }
 
 function makeAudio() {
@@ -344,6 +410,7 @@ export default function Game() {
   const musicStepRef = useRef(0);
   const animationRef = useRef<number | null>(null);
   const lastFrameRef = useRef(0);
+  const highScoreRef = useRef(0);
   const unlockedBadgesRef = useRef<BadgeId[]>([]);
   const unlockedThemesRef = useRef<ThemeId[]>(["classic"]);
   const notificationQueueRef = useRef<GameNotification[]>([]);
@@ -406,6 +473,14 @@ export default function Game() {
     }
   }, [enqueueNotification]);
 
+  const recordBestScore = useCallback((score: number) => {
+    if (score <= highScoreRef.current) return;
+    highScoreRef.current = score;
+    setHighScore(score);
+    window.localStorage.setItem("nishat-pop-fiesta-high-score", String(score));
+    unlockThemesForScore(score);
+  }, [unlockThemesForScore]);
+
   const stopBackgroundMusic = useCallback(() => {
     musicAllowedRef.current = false;
     if (musicTimerRef.current !== null) {
@@ -444,17 +519,20 @@ export default function Game() {
 
   useEffect(() => {
     const stored = Number(window.localStorage.getItem("nishat-pop-fiesta-high-score") || "0");
-    setHighScore(Number.isFinite(stored) ? stored : 0);
+    const savedHighScore = Number.isFinite(stored) ? stored : 0;
+    highScoreRef.current = savedHighScore;
+    setHighScore(savedHighScore);
     const savedBadges = readStoredValues(BADGES_STORAGE_KEY, BADGE_IDS);
     unlockedBadgesRef.current = savedBadges;
     setUnlockedBadges(savedBadges);
     const savedThemes = Array.from(new Set<ThemeId>(["classic", ...readStoredValues(THEMES_STORAGE_KEY, THEME_IDS)]));
     unlockedThemesRef.current = savedThemes;
     setUnlockedThemes(savedThemes);
+    unlockThemesForScore(savedHighScore);
     const storedTheme = window.localStorage.getItem(SELECTED_THEME_STORAGE_KEY);
-    const savedTheme = THEMES.find((theme) => theme.id === storedTheme && savedThemes.includes(theme.id));
+    const savedTheme = THEMES.find((theme) => theme.id === storedTheme && unlockedThemesRef.current.includes(theme.id));
     if (savedTheme) setSelectedTheme(savedTheme.id);
-  }, []);
+  }, [unlockThemesForScore]);
 
   useEffect(() => () => {
     if (notificationTimerRef.current !== null) window.clearTimeout(notificationTimerRef.current);
@@ -473,14 +551,11 @@ export default function Game() {
     state.running = false;
     stopBackgroundMusic();
     setFinalScore(state.score);
-    const newBest = state.score > highScore;
-    if (newBest) {
-      setHighScore(state.score);
-      window.localStorage.setItem("nishat-pop-fiesta-high-score", String(state.score));
-    }
+    const newBest = state.score > highScoreRef.current;
+    if (newBest) recordBestScore(state.score);
     setBestAtEnd(newBest);
     setScreen("over");
-  }, [highScore, stopBackgroundMusic]);
+  }, [recordBestScore, stopBackgroundMusic]);
 
   const startGame = useCallback((selectedMode: Mode) => {
     const state = stateRef.current;
@@ -548,6 +623,12 @@ export default function Game() {
       const dt = Math.min((timestamp - (lastFrameRef.current || timestamp)) / 1000, 0.04);
       lastFrameRef.current = timestamp;
       state.frame = timestamp;
+      ctx.save();
+      const shakeProgress = Math.max(0, (state.shakeUntil - timestamp) / 650);
+      if (shakeProgress > 0) {
+        const shake = state.shakeStrength * shakeProgress;
+        ctx.translate((Math.random() - 0.5) * shake * 2, (Math.random() - 0.5) * shake * 2);
+      }
       const targetSkyProgress = Math.min(state.score / 900, 1);
       state.skyProgress += (targetSkyProgress - state.skyProgress) * Math.min(dt * 1.4, 1);
       const progress = state.skyProgress;
@@ -556,7 +637,7 @@ export default function Game() {
       sky.addColorStop(0.58, blendSkyColor(theme.day[1], theme.night[1], progress));
       sky.addColorStop(1, blendSkyColor(theme.day[2], theme.night[2], progress));
       ctx.fillStyle = sky;
-      ctx.fillRect(0, 0, width, height);
+      ctx.fillRect(-24, -24, width + 48, height + 48);
 
       if (progress > 0.36) {
         const night = Math.min((progress - 0.36) / 0.64, 1);
@@ -611,6 +692,56 @@ export default function Game() {
       }
 
       for (const balloon of state.balloons) drawBalloon(ctx, balloon, timestamp / 1000);
+      state.beams = state.beams.filter((beam) => beam.life > 0);
+      for (const beam of state.beams) {
+        beam.life -= dt;
+        const alpha = Math.max(0, beam.life / beam.maxLife);
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.strokeStyle = "#56f3ff";
+        ctx.shadowColor = "#8ffaff";
+        ctx.shadowBlur = 28;
+        ctx.lineWidth = 22;
+        ctx.beginPath();
+        ctx.moveTo(beam.axis === "horizontal" ? 0 : beam.x, beam.axis === "horizontal" ? beam.y : 0);
+        ctx.lineTo(beam.axis === "horizontal" ? width : beam.x, beam.axis === "horizontal" ? beam.y : height);
+        ctx.stroke();
+        ctx.strokeStyle = "#fff";
+        ctx.shadowBlur = 8;
+        ctx.lineWidth = 5;
+        ctx.stroke();
+        ctx.restore();
+      }
+      state.shockwaves = state.shockwaves.filter((shockwave) => shockwave.life > 0);
+      for (const shockwave of state.shockwaves) {
+        shockwave.life -= dt;
+        const progress = 1 - shockwave.life / shockwave.maxLife;
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, shockwave.life / shockwave.maxLife);
+        ctx.strokeStyle = "#f4b4ff";
+        ctx.shadowColor = "#e984ff";
+        ctx.shadowBlur = 25;
+        ctx.lineWidth = 12 * (1 - progress) + 2;
+        ctx.beginPath();
+        ctx.arc(shockwave.x, shockwave.y, shockwave.radius * progress, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+      state.zaps = state.zaps.filter((zap) => zap.life > 0);
+      for (const zap of state.zaps) {
+        zap.life -= dt;
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, zap.life / zap.maxLife);
+        ctx.strokeStyle = zap.color;
+        ctx.shadowColor = zap.color;
+        ctx.shadowBlur = 18;
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(zap.x, zap.y);
+        ctx.lineTo(zap.targetX, zap.targetY);
+        ctx.stroke();
+        ctx.restore();
+      }
       state.particles = state.particles.filter((particle) => particle.life > 0);
       for (const particle of state.particles) {
         particle.life -= dt;
@@ -632,14 +763,18 @@ export default function Game() {
         text.y -= 34 * dt;
         ctx.globalAlpha = Math.min(1, text.life * 1.5);
         ctx.textAlign = "center";
-        ctx.font = "900 22px var(--font-display), sans-serif";
+        ctx.font = text.text === "SCORE RESET!" ? "900 32px var(--font-display), sans-serif" : "900 22px var(--font-display), sans-serif";
         ctx.lineWidth = 4;
         ctx.strokeStyle = "rgba(39,20,71,.55)";
         ctx.strokeText(text.text, text.x, text.y);
         ctx.fillStyle = text.color;
+        ctx.shadowColor = text.color;
+        ctx.shadowBlur = text.text === "SCORE RESET!" ? 24 : 0;
         ctx.fillText(text.text, text.x, text.y);
+        ctx.shadowBlur = 0;
       }
       ctx.globalAlpha = 1;
+      ctx.restore();
       if (state.running && state.frame % 7 < 1) {
         setHud({ score: state.score, lives: state.lives, remaining: state.remaining, combo: state.combo, frozen: timestamp < state.freezeUntil });
       }
@@ -671,40 +806,98 @@ export default function Game() {
     if (hit < 0) return;
     const [balloon] = state.balloons.splice(hit, 1);
     const now = performance.now();
-    state.pops += 1;
-    if (balloon.kind === "gold") state.goldPops += 1;
     if (balloon.kind === "bomb") {
-      if (state.mode === "endless") state.lives -= 1;
-      state.texts.push({ x: balloon.x, y: balloon.y, text: state.mode === "endless" ? "−1 LIFE" : "BOOM!", color: "#ff7188", life: 0.9 });
+      state.pops += 1;
+      if (state.mode === "timed") {
+        state.score = 0;
+        state.combo = 0;
+        state.shakeUntil = now + 650;
+        state.shakeStrength = 19;
+        state.texts.push({ x: balloon.x, y: balloon.y, text: "SCORE RESET!", color: "#ff344d", life: 1.4 });
+        addBurstParticles(state, balloon.x, balloon.y, ["#ff344d", "#ff8a4c", "#ffe36e"], 54, 1.45);
+      } else {
+        state.lives -= 1;
+        state.texts.push({ x: balloon.x, y: balloon.y, text: "−1 LIFE", color: "#ff7188", life: 0.9 });
+        addBurstParticles(state, balloon.x, balloon.y, ["#ff7083", "#ffb94e"], 22);
+      }
       if (state.lives <= 0) gameOver();
     } else {
-      state.combo = now - state.lastPop < 1100 ? state.combo + 1 : 1;
-      state.lastPop = now;
-      const multiplier = Math.min(1 + Math.floor((state.combo - 1) / 3), 5);
-      const points = balloon.kind === "gold" ? 30 : balloon.points * multiplier;
-      state.score += points;
-      state.texts.push({ x: balloon.x, y: balloon.y, text: `+${points}${multiplier > 1 ? ` ×${multiplier}` : ""}`, color: balloon.color, life: 1 });
-      if (balloon.kind === "ice") state.freezeUntil = now + 2400;
-      unlockThemesForScore(state.score);
+      const popQueue = [balloon];
+      const specialKinds = new Set<BalloonKind>(["color-bomb", "striped", "mega"]);
+      while (popQueue.length > 0) {
+        const popped = popQueue.shift();
+        if (!popped) continue;
+        state.pops += 1;
+        if (popped.kind === "gold") state.goldPops += 1;
+        state.combo = now - state.lastPop < 1100 ? state.combo + 1 : 1;
+        state.lastPop = now;
+        const multiplier = Math.min(1 + Math.floor((state.combo - 1) / 3), 5);
+        const points = popped.kind === "gold" ? 30 : popped.points * multiplier;
+        state.score += points;
+        state.texts.push({ x: popped.x, y: popped.y, text: `+${points}${multiplier > 1 ? ` ×${multiplier}` : ""}`, color: popped.color, life: 1 });
+        if (popped.kind === "ice") state.freezeUntil = now + 2400;
+        const particleColors = popped.kind === "color-bomb" ? rainbowColors : [popped.color];
+        addBurstParticles(state, popped.x, popped.y, particleColors, popped.kind === "mega" ? 34 : 18);
+
+        let targets: Balloon[] = [];
+        if (popped.kind === "color-bomb") {
+          const colorCounts = new Map<string, number>();
+          for (const candidate of state.balloons) {
+            if (candidate.kind !== "bomb" && !specialKinds.has(candidate.kind)) {
+              colorCounts.set(candidate.color, (colorCounts.get(candidate.color) ?? 0) + 1);
+            }
+          }
+          let mostCommonColor: string | null = null;
+          let mostCommonCount = 0;
+          colorCounts.forEach((count, candidateColor) => {
+            if (count > mostCommonCount) {
+              mostCommonColor = candidateColor;
+              mostCommonCount = count;
+            }
+          });
+          if (mostCommonColor) {
+            targets = state.balloons.filter((candidate) => candidate.kind !== "bomb" && candidate.color === mostCommonColor);
+            for (const target of targets) {
+              state.zaps.push({ x: popped.x, y: popped.y, targetX: target.x, targetY: target.y, color: mostCommonColor, life: 0.32, maxLife: 0.32 });
+            }
+            state.texts.push({ x: popped.x, y: popped.y - 28, text: "COLOR ZAP!", color: "#fff1a8", life: 0.9 });
+          }
+        } else if (popped.kind === "striped") {
+          const axis = Math.random() < 0.5 ? "horizontal" : "vertical";
+          targets = state.balloons.filter((candidate) =>
+            candidate.kind !== "bomb" && Math.abs(axis === "horizontal" ? candidate.y - popped.y : candidate.x - popped.x) <= 34
+          );
+          state.beams.push({ x: popped.x, y: popped.y, axis, life: 0.42, maxLife: 0.42 });
+          state.texts.push({ x: popped.x, y: popped.y - 28, text: "STRIPED BLAST!", color: "#b7fbff", life: 0.9 });
+        } else if (popped.kind === "mega") {
+          const radius = Math.max(150, Math.min(state.width, state.height) * 0.24);
+          const radiusSquared = radius * radius;
+          targets = state.balloons.filter((candidate) => {
+            const dx = candidate.x - popped.x;
+            const dy = candidate.y - popped.y;
+            return candidate.kind !== "bomb" && dx * dx + dy * dy <= radiusSquared;
+          });
+          state.shockwaves.push({ x: popped.x, y: popped.y, radius, life: 0.55, maxLife: 0.55 });
+          state.texts.push({ x: popped.x, y: popped.y - 28, text: "MEGA BURST!", color: "#f6d2ff", life: 0.9 });
+        }
+
+        if (targets.length > 0) {
+          const targetSet = new Set(targets);
+          state.balloons = state.balloons.filter((candidate) => !targetSet.has(candidate));
+          popQueue.push(...targets);
+        }
+      }
+      recordBestScore(state.score);
     }
     if (state.combo >= 10) unlockBadge("combo-master");
     if (state.goldPops >= 5) unlockBadge("gold-hunter");
     if (state.pops >= 50) unlockBadge("pop-legend");
-    for (let i = 0; i < 18; i++) {
-      const angle = Math.random() * Math.PI * 2;
-      const speed = 50 + Math.random() * 190;
-      state.particles.push({
-        x: balloon.x, y: balloon.y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed - 35,
-        life: 0.45 + Math.random() * 0.55, maxLife: 1, size: 3 + Math.random() * 6,
-        color: balloon.kind === "bomb" ? "#ff7083" : balloon.color, rotation: Math.random() * 6, spin: (Math.random() - 0.5) * 9,
-      });
-    }
     if (!muted) {
       if (!audioRef.current) audioRef.current = makeAudio();
       void audioRef.current?.resume().then(() => playPop(audioRef.current, balloon.kind));
     }
     setHud({ score: state.score, lives: state.lives, remaining: state.remaining, combo: state.combo, frozen: performance.now() < state.freezeUntil });
-  }, [gameOver, muted, unlockBadge, unlockThemesForScore]);
+  }, [gameOver, muted, recordBestScore, unlockBadge]);
 
   const formattedTime = `${String(Math.floor(hud.remaining / 60)).padStart(2, "0")}:${String(Math.ceil(hud.remaining % 60)).padStart(2, "0")}`;
   const closeOverlay = screen === "playing";
@@ -759,7 +952,7 @@ export default function Game() {
               <button type="button" className="mode-card rounded-2xl p-3.5 text-left sm:p-4" onClick={() => startGame("timed")}>
                 <span className="mb-2 grid h-9 w-9 place-items-center rounded-xl bg-pink-400/15 text-xl text-pink-200">◷</span>
                 <span className="block text-sm font-black text-white sm:text-base">60 second dash</span>
-                <span className="mt-1 block text-xs font-semibold text-white/50">Pop fast. Beat your best.</span>
+                <span className="mt-1 block text-xs font-semibold text-white/50">Bombs reset score. Beat your best.</span>
               </button>
               <button type="button" className="mode-card rounded-2xl p-3.5 text-left sm:p-4" onClick={() => startGame("endless")}>
                 <span className="mb-2 grid h-9 w-9 place-items-center rounded-xl bg-violet-400/15 text-xl text-violet-200">♥</span>
@@ -768,10 +961,13 @@ export default function Game() {
               </button>
             </div>
 
-            <div className="mt-5 flex items-center justify-center gap-3 rounded-2xl border border-white/10 bg-white/[.045] px-3 py-2.5 text-[11px] font-bold text-white/65 sm:gap-4 sm:text-xs">
-              <span><b className="text-amber-200">★</b> +30 bonus</span><span className="text-white/20">•</span>
-              <span><b className="text-cyan-200">❄</b> time freeze</span><span className="text-white/20">•</span>
+            <div className="mt-5 flex flex-wrap items-center justify-center gap-x-3 gap-y-1.5 rounded-2xl border border-white/10 bg-white/[.045] px-3 py-2.5 text-[11px] font-bold text-white/65 sm:gap-x-4 sm:text-xs">
+              <span><b className="text-amber-200">★</b> +30 bonus</span>
+              <span><b className="text-cyan-200">❄</b> time freeze</span>
               <span><b className="text-rose-300">✹</b> avoid bombs</span>
+              <span><b className="text-pink-200">🌈</b> color zap</span>
+              <span><b className="text-cyan-200">⚡</b> striped beam</span>
+              <span><b className="text-violet-200">✹</b> mega burst</span>
             </div>
             <div className="mt-4 flex items-center justify-center gap-2 text-xs font-bold text-white/45"><TrophyIcon /> Personal best <span className="text-white/80">{highScore}</span></div>
             <div className="mt-4 grid grid-cols-2 gap-3">
@@ -796,6 +992,7 @@ export default function Game() {
                 <h2 id="menu-panel-title" className="mt-1 text-2xl font-black text-white">
                   {menuPanel === "badges" ? "Badges" : "Choose a theme"}
                 </h2>
+                {menuPanel === "themes" && <p className="mt-1 text-xs font-semibold text-white/50">Reach a personal best score to unlock themes.</p>}
               </div>
               <button type="button" className="icon-button shrink-0" aria-label="Close collection" onClick={() => setMenuPanel(null)}>×</button>
             </div>
@@ -833,7 +1030,7 @@ export default function Game() {
                       <span className="mt-1 block text-sm font-black text-white">{theme.name}</span>
                       <span className="mt-1 block min-h-8 text-[11px] leading-relaxed text-white/55">{theme.description}</span>
                       <span className={`mt-2 block text-[10px] font-black uppercase tracking-wider ${equipped ? "text-pink-200" : unlocked ? "text-emerald-200" : "text-white/40"}`}>
-                        {equipped ? "Equipped" : unlocked ? "Tap to equip" : `Unlock at ${theme.unlockScore}`}
+                        {equipped ? "Equipped" : unlocked ? "Tap to equip" : `Unlock at ${theme.unlockScore.toLocaleString()} pts`}
                       </span>
                     </button>
                   );
