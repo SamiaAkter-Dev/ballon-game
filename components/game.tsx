@@ -6,6 +6,7 @@ type Mode = "timed" | "endless";
 type Screen = "start" | "playing" | "paused" | "over";
 type MenuPanel = "badges" | "themes" | null;
 type BalloonKind = "round" | "oval" | "heart" | "star" | "gem" | "bear" | "cat" | "twist" | "gold" | "ice" | "bomb" | "color-bomb" | "striped" | "mega";
+type PowerKind = "color-bomb" | "striped" | "mega";
 type BadgeId = "combo-master" | "gold-hunter" | "pop-legend";
 type ThemeId = "classic" | "sunny-beach" | "festival-night" | "outer-space";
 type RGB = readonly [number, number, number];
@@ -32,7 +33,7 @@ type Balloon = {
   points: number;
   wobble: number;
 };
-type Particle = { x: number; y: number; vx: number; vy: number; life: number; maxLife: number; size: number; color: string; rotation: number; spin: number };
+type Particle = { x: number; y: number; vx: number; vy: number; life: number; maxLife: number; size: number; color: string; rotation: number; spin: number; gravity?: number; sparkle?: boolean };
 type FloatText = { x: number; y: number; text: string; color: string; life: number };
 type BeamEffect = { x: number; y: number; axis: "horizontal" | "vertical"; life: number; maxLife: number };
 type ShockwaveEffect = { x: number; y: number; radius: number; life: number; maxLife: number };
@@ -62,10 +63,19 @@ type GameState = {
   goldPops: number;
   shakeUntil: number;
   shakeStrength: number;
+  shakeDuration: number;
+  shakeDirection: "both" | "horizontal" | "vertical";
+  flashUntil: number;
+  flashColor: string;
 };
 
 const colors = ["#ff5e9f", "#ffba55", "#7cdeae", "#61c9ff", "#ad85ff", "#ff7394", "#ffe36e"];
 const rainbowColors = ["#ff5370", "#ffb84d", "#fff06a", "#66e59c", "#57caff", "#a57aff"];
+const powerTrailColors: Record<PowerKind, readonly string[]> = {
+  "color-bomb": rainbowColors,
+  striped: ["#56f3ff", "#c5ffff", "#ffffff"],
+  mega: ["#d99aff", "#ffdc75", "#ffffff"],
+};
 const balloonKinds: BalloonKind[] = ["round", "round", "oval", "heart", "star", "gem", "bear", "cat", "twist"];
 const BADGES: { id: BadgeId; name: string; description: string; icon: string }[] = [
   { id: "combo-master", name: "Combo Master", description: "Reach a 10-pop combo streak in one game.", icon: "⚡" },
@@ -119,7 +129,17 @@ const initialState = (): GameState => ({
   balloons: [], particles: [], texts: [], beams: [], shockwaves: [], zaps: [], lastSpawn: 0, elapsed: 0, remaining: 60, score: 0,
   lives: 3, combo: 0, lastPop: 0, freezeUntil: 0, running: false, mode: "timed",
   frame: 0, width: 0, height: 0, skyProgress: 0, pops: 0, goldPops: 0, shakeUntil: 0, shakeStrength: 0,
+  shakeDuration: 650, shakeDirection: "both", flashUntil: 0, flashColor: "#ffffff",
 });
+
+function isPowerBalloon(kind: BalloonKind): kind is PowerKind {
+  return kind === "color-bomb" || kind === "striped" || kind === "mega";
+}
+
+function rgbaFromHex(hex: string, alpha: number) {
+  const value = Number.parseInt(hex.slice(1), 16);
+  return `rgba(${(value >> 16) & 255}, ${(value >> 8) & 255}, ${value & 255}, ${alpha})`;
+}
 
 function readStoredValues<T extends string>(key: string, validValues: readonly T[]): T[] {
   const stored = window.localStorage.getItem(key);
@@ -217,6 +237,37 @@ function drawBalloon(ctx: CanvasRenderingContext2D, balloon: Balloon, time: numb
   ctx.translate(x + Math.sin(time * 1.8 + balloon.phase) * balloon.wobble, y);
   ctx.rotate(Math.sin(time * 1.3 + balloon.phase) * 0.08);
   ctx.scale(radius * scaleX, radius * (kind === "oval" ? 1.18 : 1));
+
+  if (isPowerBalloon(kind)) {
+    const pulse = 0.78 + Math.sin(time * 7 + balloon.phase) * 0.22;
+    const glowColors = powerTrailColors[kind];
+    const aura = ctx.createRadialGradient(0, 0, 0.18, 0, 0, 1.82);
+    aura.addColorStop(0, rgbaFromHex("#ffffff", 0.52 * pulse));
+    if (kind === "color-bomb") {
+      glowColors.forEach((glowColor, index) => {
+        aura.addColorStop(0.24 + index * 0.1, rgbaFromHex(glowColor, 0.4 * pulse));
+      });
+    } else {
+      aura.addColorStop(0.34, rgbaFromHex(glowColors[0], 0.48 * pulse));
+      aura.addColorStop(0.76, rgbaFromHex(glowColors[0], 0.2 * pulse));
+    }
+    aura.addColorStop(1, rgbaFromHex(glowColors[0], 0));
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    ctx.fillStyle = aura;
+    ctx.shadowColor = glowColors[0];
+    ctx.shadowBlur = 0.28 + pulse * 0.2;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 1.82, 1.82, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 0.45 + pulse * 0.45;
+    ctx.strokeStyle = kind === "color-bomb" ? "#fff" : glowColors[0];
+    ctx.lineWidth = 0.045;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 1.16, 1.16, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
 
   ctx.beginPath();
   balloonPath(ctx, kind);
@@ -361,6 +412,16 @@ function addBurstParticles(state: GameState, x: number, y: number, particleColor
   }
 }
 
+function addSparkleParticle(state: GameState, x: number, y: number, color: string) {
+  const life = 0.28 + Math.random() * 0.28;
+  state.particles.push({
+    x, y, vx: (Math.random() - 0.5) * 28, vy: 12 + Math.random() * 28,
+    life, maxLife: life, size: 2.5 + Math.random() * 4, color,
+    rotation: Math.random() * Math.PI, spin: (Math.random() - 0.5) * 3,
+    gravity: -18, sparkle: true,
+  });
+}
+
 function makeAudio() {
   const AudioContextClass = window.AudioContext || (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
   return AudioContextClass ? new AudioContextClass() : null;
@@ -380,6 +441,43 @@ function playPop(audio: AudioContext | null, kind: BalloonKind) {
   gain.connect(audio.destination);
   oscillator.start(now);
   oscillator.stop(now + 0.13);
+}
+
+function playPowerTone(audio: AudioContext, waveform: OscillatorType, start: number, duration: number, startFrequency: number, endFrequency: number, volume: number) {
+  const oscillator = audio.createOscillator();
+  const gain = audio.createGain();
+  oscillator.type = waveform;
+  oscillator.frequency.setValueAtTime(startFrequency, start);
+  oscillator.frequency.exponentialRampToValueAtTime(endFrequency, start + duration);
+  gain.gain.setValueAtTime(0.0001, start);
+  gain.gain.exponentialRampToValueAtTime(volume, start + Math.min(0.02, duration * 0.2));
+  gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
+  oscillator.connect(gain);
+  gain.connect(audio.destination);
+  oscillator.onended = () => {
+    oscillator.disconnect();
+    gain.disconnect();
+  };
+  oscillator.start(start);
+  oscillator.stop(start + duration + 0.02);
+}
+
+function playPowerSound(audio: AudioContext | null, kind: PowerKind) {
+  if (!audio || audio.state !== "running") return;
+  const now = audio.currentTime;
+  if (kind === "color-bomb") {
+    [523.25, 659.25, 783.99, 1046.5, 1318.5].forEach((frequency, index) => {
+      playPowerTone(audio, "sine", now + index * 0.065, 0.34, frequency, frequency * 1.12, 0.16);
+    });
+    playPowerTone(audio, "triangle", now + 0.08, 0.42, 1568, 784, 0.07);
+  } else if (kind === "striped") {
+    playPowerTone(audio, "sawtooth", now, 0.32, 1180, 105, 0.19);
+    playPowerTone(audio, "sine", now, 0.22, 210, 62, 0.12);
+  } else {
+    playPowerTone(audio, "sine", now, 0.78, 92, 32, 0.3);
+    playPowerTone(audio, "triangle", now + 0.015, 0.58, 185, 42, 0.11);
+    playPowerTone(audio, "sawtooth", now, 0.48, 65, 28, 0.075);
+  }
 }
 
 function playMusicTone(audio: AudioContext, frequency: number, duration: number, volume: number) {
@@ -624,10 +722,12 @@ export default function Game() {
       lastFrameRef.current = timestamp;
       state.frame = timestamp;
       ctx.save();
-      const shakeProgress = Math.max(0, (state.shakeUntil - timestamp) / 650);
+      const shakeProgress = Math.max(0, (state.shakeUntil - timestamp) / Math.max(1, state.shakeDuration));
       if (shakeProgress > 0) {
-        const shake = state.shakeStrength * shakeProgress;
-        ctx.translate((Math.random() - 0.5) * shake * 2, (Math.random() - 0.5) * shake * 2);
+        const shake = state.shakeStrength * shakeProgress * shakeProgress;
+        const horizontal = state.shakeDirection !== "vertical" ? (Math.random() - 0.5) * shake * 2 : 0;
+        const vertical = state.shakeDirection !== "horizontal" ? (Math.random() - 0.5) * shake * 2 : 0;
+        ctx.translate(horizontal, vertical);
       }
       const targetSkyProgress = Math.min(state.score / 900, 1);
       state.skyProgress += (targetSkyProgress - state.skyProgress) * Math.min(dt * 1.4, 1);
@@ -685,6 +785,10 @@ export default function Game() {
           state.balloons = state.balloons.filter((balloon) => {
             balloon.y -= balloon.speed * dt;
             balloon.x += balloon.drift * dt;
+            if (isPowerBalloon(balloon.kind) && Math.random() < dt * 12) {
+              const trailColors = powerTrailColors[balloon.kind];
+              addSparkleParticle(state, balloon.x, balloon.y + balloon.radius * 0.8, trailColors[Math.floor(Math.random() * trailColors.length)]);
+            }
             return balloon.y > -balloon.radius * 1.5;
           });
         }
@@ -698,17 +802,22 @@ export default function Game() {
         const alpha = Math.max(0, beam.life / beam.maxLife);
         ctx.save();
         ctx.globalAlpha = alpha;
+        ctx.lineCap = "round";
         ctx.strokeStyle = "#56f3ff";
         ctx.shadowColor = "#8ffaff";
-        ctx.shadowBlur = 28;
-        ctx.lineWidth = 22;
+        ctx.shadowBlur = 38;
+        ctx.lineWidth = 46;
         ctx.beginPath();
         ctx.moveTo(beam.axis === "horizontal" ? 0 : beam.x, beam.axis === "horizontal" ? beam.y : 0);
         ctx.lineTo(beam.axis === "horizontal" ? width : beam.x, beam.axis === "horizontal" ? beam.y : height);
         ctx.stroke();
         ctx.strokeStyle = "#fff";
+        ctx.shadowBlur = 16;
+        ctx.lineWidth = 12;
+        ctx.stroke();
+        ctx.strokeStyle = "#efffff";
         ctx.shadowBlur = 8;
-        ctx.lineWidth = 5;
+        ctx.lineWidth = 4;
         ctx.stroke();
         ctx.restore();
       }
@@ -720,10 +829,14 @@ export default function Game() {
         ctx.globalAlpha = Math.max(0, shockwave.life / shockwave.maxLife);
         ctx.strokeStyle = "#f4b4ff";
         ctx.shadowColor = "#e984ff";
-        ctx.shadowBlur = 25;
-        ctx.lineWidth = 12 * (1 - progress) + 2;
+        ctx.shadowBlur = 34;
+        ctx.lineWidth = 18 * (1 - progress) + 2;
         ctx.beginPath();
         ctx.arc(shockwave.x, shockwave.y, shockwave.radius * progress, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.strokeStyle = "#fff";
+        ctx.shadowBlur = 14;
+        ctx.lineWidth = 3 * (1 - progress) + 1;
         ctx.stroke();
         ctx.restore();
       }
@@ -732,13 +845,26 @@ export default function Game() {
         zap.life -= dt;
         ctx.save();
         ctx.globalAlpha = Math.max(0, zap.life / zap.maxLife);
-        ctx.strokeStyle = zap.color;
-        ctx.shadowColor = zap.color;
-        ctx.shadowBlur = 18;
-        ctx.lineWidth = 4;
+        ctx.lineCap = "round";
+        const dx = zap.targetX - zap.x;
+        const dy = zap.targetY - zap.y;
+        const segments = Math.max(4, Math.ceil(Math.hypot(dx, dy) / 20));
         ctx.beginPath();
         ctx.moveTo(zap.x, zap.y);
+        for (let segment = 1; segment < segments; segment++) {
+          const progress = segment / segments;
+          const jitter = (Math.random() - 0.5) * 24;
+          ctx.lineTo(zap.x + dx * progress - (dy / Math.max(1, Math.hypot(dx, dy))) * jitter, zap.y + dy * progress + (dx / Math.max(1, Math.hypot(dx, dy))) * jitter);
+        }
         ctx.lineTo(zap.targetX, zap.targetY);
+        ctx.strokeStyle = zap.color;
+        ctx.shadowColor = zap.color;
+        ctx.shadowBlur = 30;
+        ctx.lineWidth = 6;
+        ctx.stroke();
+        ctx.strokeStyle = "#fff";
+        ctx.shadowBlur = 12;
+        ctx.lineWidth = 2;
         ctx.stroke();
         ctx.restore();
       }
@@ -747,14 +873,32 @@ export default function Game() {
         particle.life -= dt;
         particle.x += particle.vx * dt;
         particle.y += particle.vy * dt;
-        particle.vy += 110 * dt;
+        particle.vy += (particle.gravity ?? 110) * dt;
         particle.rotation += particle.spin * dt;
         ctx.save();
         ctx.globalAlpha = Math.max(0, particle.life / particle.maxLife);
         ctx.translate(particle.x, particle.y);
         ctx.rotate(particle.rotation);
         ctx.fillStyle = particle.color;
-        ctx.fillRect(-particle.size / 2, -particle.size / 2, particle.size, particle.size * 0.68);
+        if (particle.sparkle) {
+          const sparkleSize = particle.size * (0.55 + (particle.life / particle.maxLife) * 0.45);
+          ctx.globalCompositeOperation = "lighter";
+          ctx.shadowColor = particle.color;
+          ctx.shadowBlur = particle.size * 2.8;
+          ctx.strokeStyle = particle.color;
+          ctx.lineWidth = Math.max(1, particle.size * 0.22);
+          ctx.beginPath();
+          ctx.moveTo(-sparkleSize, 0);
+          ctx.lineTo(sparkleSize, 0);
+          ctx.moveTo(0, -sparkleSize);
+          ctx.lineTo(0, sparkleSize);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(0, 0, particle.size * 0.24, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.fillRect(-particle.size / 2, -particle.size / 2, particle.size, particle.size * 0.68);
+        }
         ctx.restore();
       }
       state.texts = state.texts.filter((text) => text.life > 0);
@@ -774,6 +918,13 @@ export default function Game() {
         ctx.shadowBlur = 0;
       }
       ctx.globalAlpha = 1;
+      if (state.flashUntil > timestamp) {
+        ctx.save();
+        ctx.globalAlpha = Math.min(0.42, ((state.flashUntil - timestamp) / 180) * 0.42);
+        ctx.fillStyle = state.flashColor;
+        ctx.fillRect(-24, -24, width + 48, height + 48);
+        ctx.restore();
+      }
       ctx.restore();
       if (state.running && state.frame % 7 < 1) {
         setHud({ score: state.score, lives: state.lives, remaining: state.remaining, combo: state.combo, frozen: timestamp < state.freezeUntil });
@@ -806,6 +957,7 @@ export default function Game() {
     if (hit < 0) return;
     const [balloon] = state.balloons.splice(hit, 1);
     const now = performance.now();
+    const activatedPowerKinds: PowerKind[] = [];
     if (balloon.kind === "bomb") {
       state.pops += 1;
       if (state.mode === "timed") {
@@ -813,6 +965,8 @@ export default function Game() {
         state.combo = 0;
         state.shakeUntil = now + 650;
         state.shakeStrength = 19;
+        state.shakeDuration = 650;
+        state.shakeDirection = "both";
         state.texts.push({ x: balloon.x, y: balloon.y, text: "SCORE RESET!", color: "#ff344d", life: 1.4 });
         addBurstParticles(state, balloon.x, balloon.y, ["#ff344d", "#ff8a4c", "#ffe36e"], 54, 1.45);
       } else {
@@ -836,11 +990,17 @@ export default function Game() {
         state.score += points;
         state.texts.push({ x: popped.x, y: popped.y, text: `+${points}${multiplier > 1 ? ` ×${multiplier}` : ""}`, color: popped.color, life: 1 });
         if (popped.kind === "ice") state.freezeUntil = now + 2400;
+        if (isPowerBalloon(popped.kind)) activatedPowerKinds.push(popped.kind);
         const particleColors = popped.kind === "color-bomb" ? rainbowColors : [popped.color];
-        addBurstParticles(state, popped.x, popped.y, particleColors, popped.kind === "mega" ? 34 : 18);
+        const burstCount = popped.kind === "mega" ? 112 : popped.kind === "color-bomb" ? 48 : popped.kind === "striped" ? 40 : 18;
+        addBurstParticles(state, popped.x, popped.y, popped.kind === "mega" ? powerTrailColors.mega : particleColors, burstCount, popped.kind === "mega" ? 1.75 : 1);
 
         let targets: Balloon[] = [];
         if (popped.kind === "color-bomb") {
+          state.shakeUntil = now + 390;
+          state.shakeStrength = 13;
+          state.shakeDuration = 390;
+          state.shakeDirection = "both";
           const colorCounts = new Map<string, number>();
           for (const candidate of state.balloons) {
             if (candidate.kind !== "bomb" && !specialKinds.has(candidate.kind)) {
@@ -864,12 +1024,31 @@ export default function Game() {
           }
         } else if (popped.kind === "striped") {
           const axis = Math.random() < 0.5 ? "horizontal" : "vertical";
+          state.shakeUntil = now + 470;
+          state.shakeStrength = 18;
+          state.shakeDuration = 470;
+          state.shakeDirection = axis;
           targets = state.balloons.filter((candidate) =>
             candidate.kind !== "bomb" && Math.abs(axis === "horizontal" ? candidate.y - popped.y : candidate.x - popped.x) <= 34
           );
           state.beams.push({ x: popped.x, y: popped.y, axis, life: 0.42, maxLife: 0.42 });
+          for (let spark = 0; spark < 32; spark++) {
+            const position = Math.random() * (axis === "horizontal" ? state.width : state.height);
+            addSparkleParticle(
+              state,
+              axis === "horizontal" ? position : popped.x,
+              axis === "horizontal" ? popped.y : position,
+              powerTrailColors.striped[Math.floor(Math.random() * powerTrailColors.striped.length)]
+            );
+          }
           state.texts.push({ x: popped.x, y: popped.y - 28, text: "STRIPED BLAST!", color: "#b7fbff", life: 0.9 });
         } else if (popped.kind === "mega") {
+          state.shakeUntil = now + 980;
+          state.shakeStrength = 30;
+          state.shakeDuration = 980;
+          state.shakeDirection = "both";
+          state.flashUntil = now + 180;
+          state.flashColor = "#f4ddff";
           const radius = Math.max(150, Math.min(state.width, state.height) * 0.24);
           const radiusSquared = radius * radius;
           targets = state.balloons.filter((candidate) => {
@@ -877,7 +1056,10 @@ export default function Game() {
             const dy = candidate.y - popped.y;
             return candidate.kind !== "bomb" && dx * dx + dy * dy <= radiusSquared;
           });
-          state.shockwaves.push({ x: popped.x, y: popped.y, radius, life: 0.55, maxLife: 0.55 });
+          for (let ring = 0; ring < 3; ring++) {
+            const ringRadius = radius * (0.65 + ring * 0.34);
+            state.shockwaves.push({ x: popped.x, y: popped.y, radius: ringRadius, life: 0.72, maxLife: 0.72 });
+          }
           state.texts.push({ x: popped.x, y: popped.y - 28, text: "MEGA BURST!", color: "#f6d2ff", life: 0.9 });
         }
 
@@ -894,7 +1076,15 @@ export default function Game() {
     if (state.pops >= 50) unlockBadge("pop-legend");
     if (!muted) {
       if (!audioRef.current) audioRef.current = makeAudio();
-      void audioRef.current?.resume().then(() => playPop(audioRef.current, balloon.kind));
+      const audio = audioRef.current;
+      if (audio) {
+        void audio.resume().then(() => {
+          if (!isPowerBalloon(balloon.kind)) playPop(audio, balloon.kind);
+          activatedPowerKinds.forEach((kind) => playPowerSound(audio, kind));
+        }).catch((error: unknown) => {
+          console.error("Unable to play balloon sound.", error);
+        });
+      }
     }
     setHud({ score: state.score, lives: state.lives, remaining: state.remaining, combo: state.combo, frozen: performance.now() < state.freezeUntil });
   }, [gameOver, muted, recordBestScore, unlockBadge]);
