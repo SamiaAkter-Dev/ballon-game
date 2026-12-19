@@ -33,7 +33,7 @@ type Balloon = {
   points: number;
   wobble: number;
 };
-type Particle = { x: number; y: number; vx: number; vy: number; life: number; maxLife: number; size: number; color: string; rotation: number; spin: number; gravity?: number; sparkle?: boolean };
+type Particle = { x: number; y: number; vx: number; vy: number; life: number; maxLife: number; size: number; color: string; rotation: number; spin: number; gravity?: number; sparkle?: boolean; smoke?: boolean };
 type FloatText = { x: number; y: number; text: string; color: string; life: number };
 type AudioVoiceLimiter = { active: number; max: number };
 type BeamEffect = { x: number; y: number; axis: "horizontal" | "vertical"; life: number; maxLife: number };
@@ -70,6 +70,7 @@ type GameState = {
   shakeDirection: "both" | "horizontal" | "vertical";
   flashUntil: number;
   flashColor: string;
+  damageUntil: number;
   hitStopUntil: number;
   zoomUntil: number;
   zoomStrength: number;
@@ -146,7 +147,7 @@ const initialState = (): GameState => ({
   balloons: [], particles: [], particlePool: [], texts: [], textPool: [], beams: [], shockwaves: [], zaps: [], lastSpawn: 0, elapsed: 0, remaining: 60, score: 0,
   lives: 3, combo: 0, lastPop: 0, freezeUntil: 0, running: false, mode: "timed",
   frame: 0, width: 0, height: 0, skyProgress: 0, pops: 0, goldPops: 0, shakeUntil: 0, shakeStrength: 0,
-  shakeDuration: 650, shakeDirection: "both", flashUntil: 0, flashColor: "#ffffff",
+  shakeDuration: 650, shakeDirection: "both", flashUntil: 0, flashColor: "#ffffff", damageUntil: 0,
   hitStopUntil: 0, zoomUntil: 0, zoomStrength: 0,
 });
 
@@ -491,7 +492,44 @@ function addBurstParticles(state: GameState, x: number, y: number, particleColor
     particle.spin = (Math.random() - 0.5) * 9;
     particle.gravity = undefined;
     particle.sparkle = false;
+    particle.smoke = false;
     state.particles.push(particle);
+  }
+}
+
+function addSmokePuffs(state: GameState, x: number, y: number, count: number) {
+  const available = Math.min(count, MAX_ACTIVE_PARTICLES - state.particles.length);
+  for (let i = 0; i < available; i++) {
+    const particle = state.particlePool.pop() ?? {
+      x: 0, y: 0, vx: 0, vy: 0, life: 0, maxLife: 1, size: 0,
+      color: "", rotation: 0, spin: 0,
+    };
+    const life = 0.7 + Math.random() * 0.35;
+    particle.x = x + (Math.random() - 0.5) * 28;
+    particle.y = y + (Math.random() - 0.5) * 24;
+    particle.vx = (Math.random() - 0.5) * 55;
+    particle.vy = -45 - Math.random() * 75;
+    particle.life = life;
+    particle.maxLife = life;
+    particle.size = 13 + Math.random() * 15;
+    particle.color = "#28232b";
+    particle.rotation = Math.random() * Math.PI;
+    particle.spin = (Math.random() - 0.5) * 1.5;
+    particle.gravity = -10;
+    particle.sparkle = false;
+    particle.smoke = true;
+    state.particles.push(particle);
+  }
+}
+
+function addBombExplosion(state: GameState, x: number, y: number) {
+  addBurstParticles(state, x, y, ["#ff263f", "#ff542e", "#ff9b38", "#ffe36e"], 38, 2);
+  addSmokePuffs(state, x, y, 14);
+  if (state.shockwaves.length < MAX_ACTIVE_SHOCKWAVES) {
+    state.shockwaves.push({ x, y, radius: 72, life: 0.4, maxLife: 0.4, color: "#ff4935" });
+  }
+  if (state.shockwaves.length < MAX_ACTIVE_SHOCKWAVES) {
+    state.shockwaves.push({ x, y, radius: 138, life: 0.58, maxLife: 0.58, color: "#ffb13b" });
   }
 }
 
@@ -514,6 +552,7 @@ function addSparkleParticle(state: GameState, x: number, y: number, color: strin
   particle.spin = (Math.random() - 0.5) * 3;
   particle.gravity = -18;
   particle.sparkle = true;
+  particle.smoke = false;
   state.particles.push(particle);
 }
 
@@ -604,6 +643,14 @@ function playPowerSound(audio: AudioContext | null, kind: PowerKind, limiter: Au
   }
 }
 
+function playBombSound(audio: AudioContext | null, limiter: AudioVoiceLimiter) {
+  if (!audio || audio.state !== "running") return;
+  const now = audio.currentTime;
+  playPowerTone(audio, "sawtooth", now, 0.38, 118, 26, 0.36, limiter);
+  playPowerTone(audio, "triangle", now, 0.48, 64, 18, 0.25, limiter);
+  playPowerTone(audio, "square", now, 0.11, 920, 160, 0.18, limiter);
+}
+
 function playMusicTone(audio: AudioContext, frequency: number, duration: number, volume: number, limiter: AudioVoiceLimiter) {
   if (limiter.active >= limiter.max) return;
   const oscillator = audio.createOscillator();
@@ -640,6 +687,7 @@ export default function Game() {
   const [menuPanel, setMenuPanel] = useState<MenuPanel>(null);
   const [muted, setMuted] = useState(false);
   const [hud, setHud] = useState({ score: 0, lives: 3, remaining: 60, combo: 0, frozen: false });
+  const [bombImpact, setBombImpact] = useState(0);
   const [highScore, setHighScore] = useState(0);
   const [finalScore, setFinalScore] = useState(0);
   const [bestAtEnd, setBestAtEnd] = useState(false);
@@ -789,6 +837,7 @@ export default function Game() {
     });
     setMode(selectedMode);
     setHud({ score: 0, lives: 3, remaining: 60, combo: 0, frozen: false });
+    setBombImpact(0);
     setScreen("playing");
     if (!muted) startBackgroundMusic();
   }, [muted, startBackgroundMusic]);
@@ -825,6 +874,7 @@ export default function Game() {
     if (!canvas || !ctx) return;
     const theme = THEMES.find((item) => item.id === selectedTheme) ?? THEMES[0];
     const skyGradients = new Map<number, CanvasGradient>();
+    let damageVignette: CanvasGradient | null = null;
     let stars: { x: number; y: number; radius: number; phase: number }[] = [];
     const resize = () => {
       const { width, height } = canvas.getBoundingClientRect();
@@ -835,6 +885,12 @@ export default function Game() {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       stateRef.current.width = width;
       stateRef.current.height = height;
+      const vignetteRadius = Math.max(1, Math.min(width, height) * 0.28);
+      damageVignette = ctx.createRadialGradient(width / 2, height / 2, vignetteRadius, width / 2, height / 2, Math.max(2, Math.max(width, height) * 0.78));
+      damageVignette.addColorStop(0, "rgba(255,24,34,0)");
+      damageVignette.addColorStop(0.58, "rgba(255,24,34,0)");
+      damageVignette.addColorStop(0.8, "rgba(210,5,20,.32)");
+      damageVignette.addColorStop(1, "rgba(110,0,13,.82)");
       skyGradients.clear();
       stars = Array.from({ length: 80 }, (_, i) => ({
         x: (i * 197 + 31) % Math.max(1, width),
@@ -1069,6 +1125,7 @@ export default function Game() {
         particle.y += particle.vy * dt;
         particle.vy += (particle.gravity ?? 110) * dt;
         particle.rotation += particle.spin * dt;
+        if (particle.smoke) particle.size += 18 * dt;
         if (particle.life <= 0) {
           state.particles[i] = state.particles[state.particles.length - 1];
           state.particles.pop();
@@ -1080,7 +1137,22 @@ export default function Game() {
         ctx.translate(particle.x, particle.y);
         ctx.rotate(particle.rotation);
         ctx.fillStyle = particle.color;
-        if (particle.sparkle) {
+        if (particle.smoke) {
+          ctx.globalCompositeOperation = "source-over";
+          ctx.globalAlpha *= 0.62;
+          ctx.fillStyle = "#19171f";
+          ctx.beginPath();
+          ctx.arc(-particle.size * 0.42, particle.size * 0.1, particle.size * 0.7, 0, Math.PI * 2);
+          ctx.arc(particle.size * 0.4, particle.size * 0.08, particle.size * 0.76, 0, Math.PI * 2);
+          ctx.arc(0, -particle.size * 0.34, particle.size * 0.86, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.globalAlpha *= 0.55;
+          ctx.fillStyle = "#40383d";
+          ctx.beginPath();
+          ctx.arc(-particle.size * 0.18, particle.size * 0.12, particle.size * 0.42, 0, Math.PI * 2);
+          ctx.arc(particle.size * 0.3, -particle.size * 0.12, particle.size * 0.38, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (particle.sparkle) {
           const sparkleSize = particle.size * (0.55 + (particle.life / particle.maxLife) * 0.45);
           ctx.globalCompositeOperation = "lighter";
           ctx.strokeStyle = particle.color;
@@ -1126,7 +1198,7 @@ export default function Game() {
         text.y -= 34 * dt;
         ctx.globalAlpha = Math.min(1, text.life * 1.5);
         ctx.textAlign = "center";
-        ctx.font = text.text === "SCORE RESET!" ? "900 32px var(--font-display), sans-serif" : "900 22px var(--font-display), sans-serif";
+        ctx.font = text.text.startsWith("BOOM!") ? "900 27px var(--font-display), sans-serif" : text.text.includes("LIFE!") ? "900 26px var(--font-display), sans-serif" : "900 22px var(--font-display), sans-serif";
         ctx.lineWidth = 4;
         ctx.strokeStyle = "rgba(39,20,71,.55)";
         ctx.strokeText(text.text, text.x, text.y);
@@ -1136,9 +1208,17 @@ export default function Game() {
       ctx.globalAlpha = 1;
       if (state.flashUntil > timestamp) {
         ctx.save();
-        ctx.globalAlpha = Math.min(0.58, ((state.flashUntil - timestamp) / 140) * 0.58);
+        const flashOpacity = state.damageUntil > timestamp ? 0.24 : 0.58;
+        ctx.globalAlpha = Math.min(flashOpacity, ((state.flashUntil - timestamp) / 140) * flashOpacity);
         ctx.fillStyle = state.flashColor;
         ctx.fillRect(-24, -24, width + 48, height + 48);
+        ctx.restore();
+      }
+      if (state.damageUntil > timestamp && damageVignette) {
+        ctx.save();
+        ctx.globalAlpha = Math.min(1, (state.damageUntil - timestamp) / 360);
+        ctx.fillStyle = damageVignette;
+        ctx.fillRect(0, 0, width, height);
         ctx.restore();
       }
       ctx.restore();
@@ -1176,19 +1256,21 @@ export default function Game() {
     const activatedPowerKinds: PowerKind[] = [];
     if (balloon.kind === "bomb") {
       state.pops += 1;
+      triggerPowerImpact(state, now, "#ff263b", 0.065);
+      state.damageUntil = now + 360;
+      state.shakeUntil = now + 520;
+      state.shakeStrength = 36;
+      state.shakeDuration = 520;
+      state.shakeDirection = "both";
+      addBombExplosion(state, balloon.x, balloon.y);
+      setBombImpact((impact) => impact + 1);
       if (state.mode === "timed") {
         state.score = 0;
         state.combo = 0;
-        state.shakeUntil = now + 650;
-        state.shakeStrength = 19;
-        state.shakeDuration = 650;
-        state.shakeDirection = "both";
-        addFloatText(state, balloon.x, balloon.y, "SCORE RESET!", "#ff344d", 1.4);
-        addBurstParticles(state, balloon.x, balloon.y, ["#ff344d", "#ff8a4c", "#ffe36e"], 54, 1.45);
+        addFloatText(state, balloon.x, balloon.y, "BOOM! SCORE RESET!", "#ff4a42", 1.45);
       } else {
         state.lives -= 1;
-        addFloatText(state, balloon.x, balloon.y, "−1 LIFE", "#ff7188", 0.9);
-        addBurstParticles(state, balloon.x, balloon.y, ["#ff7083", "#ffb94e"], 22);
+        addFloatText(state, balloon.x, balloon.y, "-1 LIFE!", "#ff7188", 1);
       }
       if (state.lives <= 0) gameOver();
     } else {
@@ -1316,7 +1398,9 @@ export default function Game() {
       if (audio) {
         const playSounds = () => {
           const limiter = audioVoiceLimiterRef.current;
-          if (!isPowerBalloon(balloon.kind) && audio.currentTime - lastPopSoundAtRef.current >= 0.04) {
+          if (balloon.kind === "bomb") {
+            playBombSound(audio, limiter);
+          } else if (!isPowerBalloon(balloon.kind) && audio.currentTime - lastPopSoundAtRef.current >= 0.04) {
             if (playPop(audio, balloon.kind, limiter)) lastPopSoundAtRef.current = audio.currentTime;
           }
           activatedPowerKinds.forEach((kind) => playPowerSound(audio, kind, limiter));
@@ -1343,7 +1427,7 @@ export default function Game() {
 
       {closeOverlay && (
         <div className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-start justify-between gap-2 p-3 sm:p-5">
-          <div className="flex items-center gap-2 rounded-2xl border border-white/15 bg-[#211b43]/55 px-3 py-2 backdrop-blur-md sm:px-4">
+          <div key={bombImpact} className={`flex items-center gap-2 rounded-2xl border border-white/15 bg-[#211b43]/55 px-3 py-2 backdrop-blur-md sm:px-4 ${mode === "timed" && bombImpact > 0 ? "damage-shake" : ""}`}>
             <span className="text-[10px] font-black uppercase tracking-[.18em] text-white/55 sm:text-xs">Score</span>
             <span className="min-w-[2ch] text-xl font-black tabular-nums text-white sm:text-2xl">{hud.score}</span>
           </div>
@@ -1351,7 +1435,7 @@ export default function Game() {
             {mode === "timed" ? formattedTime : <span aria-label="Endless mode">∞</span>}
           </div>
           <div className="pointer-events-auto flex items-center gap-2">
-            {mode === "endless" && <div className="rounded-2xl border border-white/15 bg-[#211b43]/55 px-3 py-2 text-lg tracking-[.12em]">{Array.from({ length: 3 }, (_, i) => <span key={i} className={i < hud.lives ? "text-rose-300" : "text-white/20"}>♥</span>)}</div>}
+            {mode === "endless" && <div key={bombImpact} className={`rounded-2xl border border-white/15 bg-[#211b43]/55 px-3 py-2 text-lg tracking-[.12em] ${bombImpact > 0 ? "damage-shake" : ""}`}>{Array.from({ length: 3 }, (_, i) => <span key={i} className={i < hud.lives ? "text-rose-300" : "text-white/20"}>♥</span>)}</div>}
             <button type="button" className="icon-button" onClick={toggleMute} aria-label={muted ? "Turn sound on" : "Mute sound"} title={muted ? "Sound on" : "Mute"}>
               {muted ? <SoundOffIcon /> : <SoundOnIcon />}
             </button>

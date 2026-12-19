@@ -106,12 +106,24 @@ button {
   50% { transform: scale(1.035); }
 }
 
+@keyframes damage-shake {
+  0%, 100% { transform: translateX(0) scale(1); }
+  18% { transform: translateX(-5px) rotate(-1deg); }
+  36% { transform: translateX(5px) rotate(1deg); }
+  54% { transform: translateX(-4px) rotate(-.6deg); }
+  72% { transform: translateX(3px) rotate(.4deg); }
+}
+
 .bob {
   animation: bob 3.2s ease-in-out infinite;
 }
 
 .pulse-soft {
   animation: pulse-soft 2s ease-in-out infinite;
+}
+
+.damage-shake {
+  animation: damage-shake 420ms ease-in-out;
 }
 
 @media (max-height: 700px) {
